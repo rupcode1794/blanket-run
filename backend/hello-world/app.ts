@@ -1,6 +1,6 @@
 import { APIGatewayProxyEvent, APIGatewayProxyResult } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, PutCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, PutCommand, ScanCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { randomUUID } from 'crypto';
 /**
  *
@@ -29,8 +29,8 @@ export const createBundle = async (
     event: APIGatewayProxyEvent
 ): Promise<APIGatewayProxyResult> => {
     try {
-        const tableName = process.env.TABLE_NAME;
-        if (!tableName) throw new Error('TABLE_NAME is not set');
+        const bundlesTable = process.env.TABLE_NAME;
+        if (!bundlesTable) throw new Error('TABLE_NAME is not set');
         if (!event.body) {
             return reply(400, { message: 'BODY is required' });
         }
@@ -63,7 +63,7 @@ export const createBundle = async (
             createdAt: new Date().toISOString(),
         };
 
-        await docClient.send(new PutCommand({ TableName: tableName, Item: bundle }));
+        await docClient.send(new PutCommand({ TableName: bundlesTable, Item: bundle }));
 
         return reply(201, bundle);
     } catch (err) {
@@ -74,10 +74,10 @@ export const createBundle = async (
 
 export const listBundles = async (): Promise<APIGatewayProxyResult> => {
     try {
-        const tableName = process.env.TABLE_NAME;
-        if (!tableName) throw new Error('TABLE_NAME is not set');
+        const bundlesTable = process.env.TABLE_NAME;
+        if (!bundlesTable) throw new Error('TABLE_NAME is not set');
 
-        const result = await docClient.send(new ScanCommand({ TableName: tableName }));
+        const result = await docClient.send(new ScanCommand({ TableName: bundlesTable }));
 
         return reply(200, { items: result.Items ?? [] });
     } catch (err) {
@@ -90,8 +90,8 @@ export const createRequest = async (
     event: APIGatewayProxyEvent
 ): Promise<APIGatewayProxyResult> => {
     try {
-        const tableName = process.env.REQUEST_TABLE;
-        if (!tableName) throw new Error('REQUEST_TABLE is not set');
+        const requestsTable = process.env.REQUEST_TABLE;
+        if (!requestsTable) throw new Error('REQUEST_TABLE is not set');
         if (!event.body) {
             return reply(400, { message: 'BODY is required' });
         }
@@ -120,7 +120,7 @@ export const createRequest = async (
             createdAt: new Date().toISOString(),
         };
 
-        await docClient.send(new PutCommand({ TableName: tableName, Item: request }));
+        await docClient.send(new PutCommand({ TableName: requestsTable, Item: request }));
 
         return reply(201, request);
     } catch (err) {
@@ -131,10 +131,10 @@ export const createRequest = async (
 
 export const listRequests = async (): Promise<APIGatewayProxyResult> => {
     try {
-        const tableName = process.env.REQUEST_TABLE;
-        if (!tableName) throw new Error('REQUEST_TABLE is not set');
+        const requestsTable = process.env.REQUEST_TABLE;
+        if (!requestsTable) throw new Error('REQUEST_TABLE is not set');
 
-        const result = await docClient.send(new ScanCommand({ TableName: tableName }));
+        const result = await docClient.send(new ScanCommand({ TableName: requestsTable }));
 
         return reply(200, { items: result.Items ?? [] });
     } catch (err) {
@@ -143,3 +143,78 @@ export const listRequests = async (): Promise<APIGatewayProxyResult> => {
     }
 };
 
+
+export const claimBundle = async (
+    event: APIGatewayProxyEvent
+): Promise<APIGatewayProxyResult> => {
+    try {
+        const bundlesTable = process.env.TABLE_NAME;
+        const requestsTable = process.env.REQUEST_TABLE;
+        if (!bundlesTable || !requestsTable) throw new Error('Table env vars are not set');
+
+        const bundleId = event.pathParameters?.bundleId;
+        if (!bundleId) return reply(400, { message: 'bundleId is required in the path' });
+
+        if (!event.body) return reply(400, { message: 'BODY is required' });
+
+        let data;
+        try {
+            data = JSON.parse(event.body);
+        } catch {
+            return reply(400, { message: 'Body must be valid JSON' });
+        }
+        if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+            return reply(400, { message: 'BODY must be a valid JSON object' });
+        }
+        const { requestId, volunteerName } = data;
+        if (typeof requestId !== 'string' || requestId.trim() === '') {
+            return reply(400, { message: 'requestId must be a non-empty string' });
+        }
+        if (typeof volunteerName !== 'string' || volunteerName.trim() === '') {
+            return reply(400, { message: 'volunteerName must be a non-empty string' });
+        }
+
+        await docClient.send(new TransactWriteCommand({
+            TransactItems: [
+                {
+                    Update: {
+                        TableName: bundlesTable,
+                        Key: { id: bundleId },
+                        UpdateExpression: 'SET #s = :claimed, claimedBy = :who',
+                        ConditionExpression: '#s = :available',
+                        ExpressionAttributeNames: { '#s': 'status' },
+                        ExpressionAttributeValues: {
+                            ':claimed': 'claimed',
+                            ':available': 'available',
+                            ':who': volunteerName.trim(),
+                        },
+                    },
+                },
+                {
+                    Update: {
+                        TableName: requestsTable,
+                        Key: { id: requestId.trim() },
+                        UpdateExpression: 'SET #s = :fulfilled, bundleId = :bundleId',
+                        ConditionExpression: '#s = :open',
+                        ExpressionAttributeNames: { '#s': 'status' },
+                        ExpressionAttributeValues: {
+                            ':fulfilled': 'fulfilled',
+                            ':open': 'open',
+                            ':bundleId': bundleId,
+                        },
+                    },
+                },
+            ],
+        }));
+
+        return reply(200, {message: 'Bundle Reserved', bundleId, requestId: requestId.trim()});
+
+
+    } catch(err:any){
+        if(err.name === 'TransactionCanceledException'){
+            return reply (409, {message: 'Bundle already taken, or the request is not open'});
+        }
+        console.error(err);
+        return reply (500, {message: 'Something went wrong'});
+    }
+};
