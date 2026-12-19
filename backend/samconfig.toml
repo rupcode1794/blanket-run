@@ -19,7 +19,6 @@ confirm_changeset = true
 resolve_s3 = true
 stack_name = "blanket-run"
 s3_prefix = "blanket-run"
-region = "ap-south-1"
 image_repositories = []
 
 [default.package.parameters]
