@@ -1,8 +1,10 @@
 # Blanket Run
  
-A serverless API that matches donated blanket bundles with shelters that need them, and guarantees that **a bundle can never be claimed twice**.
+A serverless app that matches donated blanket bundles with shelters that need them, and guarantees that **a bundle can never be claimed twice**.
  
 Built for the **AWS x WeMakeDevs Winter Hacks** (Dec 17-20, 2026).
+ 
+![Blanket Run UI](frontend/screenshot.png)
  
 **Live API base URL:** `https://qnvtijnwe9.execute-api.ap-south-1.amazonaws.com/Prod`
  
@@ -30,16 +32,17 @@ Blanket Run is a single source of truth for the whole flow:
 - Create a shelter request (shelter name, count needed)
 - List all requests with their status (`open` / `fulfilled`)
 - Claim a bundle for a request, with **no double-claiming** (DynamoDB transaction with conditional writes)
-- Strict input validation with clear error messages
+- **Web UI** with live counters, add forms, and a claim flow that handles the "someone else just took it" case
+- Strict input validation with clear error messages, on both the UI and the API
 - The server controls `id`, `status` and timestamps, so a client cannot set them
  
 ## Architecture
  
 ```
-Client (Postman / UI)
+Browser UI / Postman
         |
         v
-Amazon API Gateway (REST API, stage: Prod)
+Amazon API Gateway (REST API, stage: Prod, CORS enabled)
         |
         v
 AWS Lambda x 5 (TypeScript, Node.js 24)
@@ -52,6 +55,7 @@ Amazon DynamoDB (2 tables, on-demand billing)
 - Infrastructure as code with **AWS SAM** (`backend/template.yaml`)
 - Each Lambda has an IAM policy scoped to only the table(s) it needs, with no passwords or connection strings
 - Lambdas are bundled with esbuild, and all handlers live in `backend/hello-world/app.ts`
+- CORS is configured on the API, so the browser UI can call it directly
  
 ## Data model
  
@@ -175,7 +179,28 @@ DynamoDB checks both conditions and applies both writes as a single atomic step.
 - Two volunteers racing for the same bundle: exactly one wins.
 - A bundle and its request always move together, so they can never get out of sync.
  
-This was tested with: a valid claim (200), the same claim repeated (409), the same bundle for a different request (409, the other request stays `open`), a different bundle for an already fulfilled request (409, the bundle stays `available`), and a nonexistent bundle id (409, nothing is created).
+This was tested through Postman and through the UI with: a valid claim (200), the same claim repeated (409), the same bundle for a different request (409, the other request stays `open`), a different bundle for an already fulfilled request (409, the bundle stays `available`), a nonexistent bundle id (409, nothing is created), and a two-tab race in the UI where the second volunteer sees a friendly "just taken" message and the lists refresh.
+ 
+## Run the UI
+ 
+The UI is a single static page in `frontend/index.html` (plain HTML, CSS and JavaScript, with no build step). It talks to the deployed API.
+ 
+```
+cd frontend
+python -m http.server 5500
+```
+ 
+Then open http://localhost:5500.
+ 
+To point it at your own deployment, change `API_BASE_URL` at the top of the script in `index.html`.
+ 
+What the UI does:
+- Shows live counters (available and claimed bundles, open and fulfilled requests)
+- Lists bundles and requests, newest first
+- Forms to add a bundle or a request, with client-side validation
+- A claim panel listing the open requests, with a volunteer name field
+- A friendly message and an automatic refresh when a claim loses the race (409)
+- Loading states, empty states and an error banner if the API is unreachable
  
 ## Project structure
  
@@ -183,13 +208,16 @@ This was tested with: a valid claim (200), the same claim repeated (409), the sa
 blanket-run/
   README.md
   backend/
-    template.yaml        # SAM: API routes, 5 Lambdas, 2 DynamoDB tables, IAM policies
+    template.yaml        # SAM: API routes, CORS, 5 Lambdas, 2 DynamoDB tables, IAM policies
     samconfig.toml       # deploy settings
     hello-world/
       app.ts             # all five handlers: createBundle, listBundles,
                          # createRequest, listRequests, claimBundle
       package.json
       tsconfig.json
+  frontend/
+    index.html           # single-page UI (list, add, claim)
+    screenshot.png
 ```
  
 ## Deploy it yourself
@@ -204,7 +232,7 @@ sam build
 sam deploy --guided
 ```
  
-The API URL is printed in the stack Outputs after deployment.
+The API URL is printed in the stack Outputs after deployment. Put it in `API_BASE_URL` in `frontend/index.html` to use the UI against your own deployment.
  
 ## Known limits (prototype)
  
@@ -212,11 +240,12 @@ The API URL is printed in the stack Outputs after deployment.
 - **Listing uses a table scan.** One scan returns up to 1 MB with no pagination, which is fine at this scale. A real deployment would paginate and index by status.
 - **A claim fulfills a request completely.** It does not compare the bundle's `count` with the request's `countNeeded`. Matching by quantity, and partial fulfillment, are natural next steps.
 - **A nonexistent bundle id returns `409`, not `404`,** because the condition check fails before existence is distinguished.
-- **No undo.** There is no endpoint yet to release a claim or mark a bundle as delivered.
+- **No undo or delete.** There is no endpoint yet to release a claim, mark a bundle as delivered, or remove an item.
+- **CORS allows any origin (`*`),** which is fine for a prototype. A production deployment would restrict it to the real site.
  
 ## What's next
  
-- [ ] Simple web UI to browse bundles and requests and claim in one click
+- [x] Simple web UI to browse bundles and requests and claim in one click
 - [ ] Quantity-aware matching and partial fulfillment
 - [ ] "Delivered" status and an un-claim flow
 - [ ] Authentication and per-role permissions
@@ -224,5 +253,5 @@ The API URL is printed in the stack Outputs after deployment.
  
 ## Tech stack
  
-AWS Lambda, Amazon API Gateway, Amazon DynamoDB, AWS SAM, TypeScript, Node.js 24, esbuild
+AWS Lambda, Amazon API Gateway, Amazon DynamoDB, AWS SAM, TypeScript, Node.js 24, esbuild, HTML, CSS, JavaScript
  
