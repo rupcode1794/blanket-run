@@ -8,6 +8,12 @@ Description: >
 Globals:
   Function:
     Timeout: 3
+  Api:
+    Cors:
+      AllowOrigin: "'*'"
+      AllowMethods: "'GET, POST, OPTIONS'"
+      AllowHeaders: "'Content-Type'"
+      MaxAge: "'600'"
 
 Resources:
   BundlesTable:
